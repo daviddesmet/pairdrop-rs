@@ -1,11 +1,11 @@
 //! Per-IP request limiting, replacing `express-rate-limit` in upstream's `server/server.js`.
 //!
-//! Like upstream, the key is the client IP as the proxy reports it, so an instance exposed
-//! without a trusted proxy in front can be made to see whatever `X-Forwarded-For` a caller sends.
-//! Bind the container to loopback and let the proxy be the only way in.
+//! The key is the client address as `ip::resolve` determines it: forwarded headers count only
+//! through `TRUSTED_PROXY_HOPS`. Requests from an unconfigured proxy are counted against the
+//! proxy itself.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ const MESSAGE: &str = "Too many requests from this IP Address, please try again 
 #[derive(Clone)]
 pub struct RateLimiter {
     conf: Arc<Config>,
-    windows: Arc<Mutex<HashMap<String, Window>>>,
+    windows: Arc<Mutex<HashMap<IpAddr, Window>>>,
 }
 
 struct Window {
@@ -41,9 +41,9 @@ impl RateLimiter {
     }
 
     /// Returns how many requests remain, or `None` once the window is exhausted.
-    fn take(&self, client_ip: String) -> Option<u32> {
+    fn take(&self, client_ip: IpAddr) -> Option<u32> {
         let now = Instant::now();
-        let mut windows = self.windows.lock().unwrap();
+        let mut windows = self.windows.lock().unwrap_or_else(|p| p.into_inner());
 
         windows.retain(|_, window| now.duration_since(window.started) < WINDOW);
 
@@ -67,7 +67,9 @@ pub async fn layer(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = ip::resolve(request.headers(), Some(addr.ip()), &limiter.conf);
+    let client_ip = ip::resolve(request.headers(), addr.ip(), &limiter.conf)
+        .map(|client| client.source())
+        .unwrap_or(addr.ip());
 
     let Some(remaining) = limiter.take(client_ip) else {
         return (StatusCode::TOO_MANY_REQUESTS, MESSAGE).into_response();
@@ -90,14 +92,14 @@ mod tests {
 
     #[test]
     fn exhausts_one_ip_without_touching_another() {
-        std::env::set_var("PORT", "3000");
-        let limiter = RateLimiter::new(Arc::new(Config::from_env().unwrap()));
+        let limiter = RateLimiter::new(Arc::new(Config::for_tests()));
+        let one = "198.51.100.4".parse().unwrap();
 
         for _ in 0..MAX_REQUESTS {
-            assert!(limiter.take("198.51.100.4".into()).is_some());
+            assert!(limiter.take(one).is_some());
         }
 
-        assert!(limiter.take("198.51.100.4".into()).is_none());
-        assert!(limiter.take("198.51.100.5".into()).is_some());
+        assert!(limiter.take(one).is_none());
+        assert!(limiter.take("198.51.100.5".parse().unwrap()).is_some());
     }
 }

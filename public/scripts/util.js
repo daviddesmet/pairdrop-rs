@@ -598,3 +598,36 @@ function isUrlValid(url) {
         return false;
     }
 }
+
+// Draws a QR code as SVG nodes, so it never passes through an HTML parser.
+function qrCodeSvg(content) {
+    const modules = new QRCode({content: content, ecl: "L", padding: 0}).qrcode.modules;
+    const size = modules.length;
+    const padding = 1;
+    const extent = size + 2 * padding;
+    const ns = "http://www.w3.org/2000/svg";
+
+    const $svg = document.createElementNS(ns, "svg");
+    $svg.setAttribute("width", "130");
+    $svg.setAttribute("height", "130");
+    $svg.setAttribute("viewBox", `0 0 ${extent} ${extent}`);
+    $svg.setAttribute("shape-rendering", "crispEdges");
+
+    const $background = document.createElementNS(ns, "rect");
+    $background.setAttribute("width", extent);
+    $background.setAttribute("height", extent);
+    $background.setAttribute("fill", "white");
+
+    let path = "";
+    for (let x = 0; x < size; x++) {
+        for (let y = 0; y < size; y++) {
+            if (modules[x][y]) path += `M${x + padding},${y + padding}h1v1h-1z`;
+        }
+    }
+    const $modules = document.createElementNS(ns, "path");
+    $modules.setAttribute("d", path);
+    $modules.setAttribute("fill", "rgb(18, 18, 18)");
+
+    $svg.append($background, $modules);
+    return $svg;
+}

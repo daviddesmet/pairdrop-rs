@@ -25,6 +25,22 @@ These may include:
 
 Naturally, this is also recommended to increase security.
 
+Behind a reverse proxy, set `TRUSTED_PROXY_HOPS` to the number of proxies (usually `1`) and let the
+proxy append the client address, e.g. for nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Keep the server itself reachable only through the proxy (bind it to loopback): a client that can
+connect directly could write its own `X-Forwarded-For` and choose its IP room.
+
 <br>
 
 ## Deployment with Docker
@@ -241,6 +257,7 @@ Everything this server reads, in one place. Each one has a section below.
 | `RTC_CONFIG` | `false` | Path to a JSON file specifying STUN/TURN servers. |
 | `SIGNALING_SERVER` | `false` | Use another instance's signaling server, as a host without a protocol prefix. |
 | `IPV6_LOCALIZE` | `false` | `1`-`7`: how many IPv6 hextets group peers into a room. `4` groups a `/64`. |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of reverse proxies in front of the server, usually `1`. With `0`, connections through a proxy are refused. **Added by this fork.** |
 | `TRUST_CF_CONNECTING_IP` | `false` | Honour the `cf-connecting-ip` header. **Added by this fork.** |
 | `SKIP_RECEIVE_DIALOGS` | `false` | Accept transfers and download them without the confirmation or file received dialogs. **Added by this fork.** |
 | `DONATION_BUTTON_*` | unset | `_ACTIVE`, `_LINK`, `_TITLE`. Hidden unless configured in this fork. |

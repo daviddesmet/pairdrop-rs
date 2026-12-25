@@ -68,17 +68,17 @@ request, then read. No shutdown.
 
 Every variable and flag is listed in
 [host-your-own.md](host-your-own.md#environment-variables). Upstream's all work the same way;
-this fork adds `TRUST_CF_CONNECTING_IP` and `SKIP_RECEIVE_DIALOGS`, and does not implement
-`--auto-restart`.
+this fork adds `TRUSTED_PROXY_HOPS`, `TRUST_CF_CONNECTING_IP` and `SKIP_RECEIVE_DIALOGS`, and does
+not implement `--auto-restart`.
 
 Upstream trusts `cf-connecting-ip` unconditionally, so anyone can forge it and join an arbitrary
 IP room ([#510][510]). Turn it on only when Cloudflare is genuinely the only way in.
 
 [510]: https://github.com/schlagmichdoch/PairDrop/issues/510
 
-`X-Forwarded-For` is read the way upstream reads it, first entry wins, which is equally
-forgeable by anything that can reach the port directly. Publish the container on loopback and let
-the reverse proxy be the only route to it.
+Behind a reverse proxy, set `TRUSTED_PROXY_HOPS` to the number of proxies (usually `1`). With
+`0`, `X-Forwarded-For` is ignored and connections that arrive through a proxy are refused. Publish
+the container on loopback either way, so the proxy is the only route to it.
 
 ## Running it
 
