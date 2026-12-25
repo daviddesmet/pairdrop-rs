@@ -3,9 +3,11 @@ mod healthcheck;
 mod http;
 mod ip;
 mod names;
+mod origin;
 mod peer;
 mod random;
 mod rate_limit;
+mod room;
 mod sw;
 mod ws;
 
@@ -49,6 +51,16 @@ async fn serve() {
     if conf.debug_mode {
         tracing::warn!("DEBUG_MODE is active. To protect privacy, do not use in production.");
         tracing::debug!(?conf, "configuration");
+    }
+
+    match conf.trusted_proxy_hops {
+        0 => tracing::info!(
+            "X-Forwarded-For is ignored; set TRUSTED_PROXY_HOPS behind a reverse proxy"
+        ),
+        hops => tracing::info!(
+            hops,
+            "trusting X-Forwarded-For entries appended by this many proxies"
+        ),
     }
 
     if let Some(segments) = conf.ipv6_localize {

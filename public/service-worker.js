@@ -7,6 +7,7 @@ const relativePathsToCache = [
     'styles/styles-main.css',
     'styles/styles-deferred.css',
     'scripts/browser-tabs-connector.js',
+    'scripts/trusted-types.js',
     'scripts/localization.js',
     'scripts/main.js',
     'scripts/network.js',
@@ -15,7 +16,6 @@ const relativePathsToCache = [
     'scripts/ui-main.js',
     'scripts/util.js',
     'scripts/worker/canvas-worker.js',
-    'scripts/libs/heic2any.min.js',
     'scripts/libs/no-sleep.min.js',
     'scripts/libs/qr-code.min.js',
     'scripts/libs/zip.min.js',
@@ -114,7 +114,7 @@ const fromNetwork = (request, timeout) =>
                 resolve(response);
 
                 // Prevent requests that are in relativePathsNotToCache from being cached
-                if (doNotCacheRequest(request)) return;
+                if (doNotStoreRequest(request)) return;
 
                 updateCache(request)
                     .then(() => console.log("Cache successfully updated for", request.url))
@@ -132,7 +132,9 @@ const fromCache = request =>
     caches
         .open(cacheTitle)
         .then(cache =>
-            cache.match(request)
+            // Pages are cached by path: a query string (shared text, a pair key) is not part of
+            // what is stored, and does not stop the cached page from being found.
+            cache.match(request, {ignoreSearch: true})
         );
 
 const rootUrl = location.href.substring(0, location.href.length - "service-worker.js".length);
@@ -142,6 +144,10 @@ const doNotCacheRequest = request => {
     const requestRelativePath = request.url.substring(rootUrlLength);
     return relativePathsNotToCache.indexOf(requestRelativePath) !== -1
 };
+
+// Never store a URL with a query string: it may carry shared text, pair keys or room ids.
+const doNotStoreRequest = request =>
+    doNotCacheRequest(request) || new URL(request.url).search !== '';
 
 // cache the current page to make it available for offline
 const updateCache = request => new Promise((resolve, reject) => {
@@ -178,7 +184,7 @@ self.addEventListener('fetch', function(event) {
         // Requests related to Web Share Target.
         event.respondWith((async () => {
             const share_url = await evaluateRequestData(event.request);
-            return Response.redirect(encodeURI(share_url), 302);
+            return Response.redirect(share_url, 302);
         })());
     }
     else {
@@ -262,13 +268,13 @@ const evaluateRequestData = function (request) {
             }
         }
         else {
-            let urlArgument = '?share_target=text';
+            // Encoded properly, so shared text cannot add parameters of its own (e.g. pair_key).
+            const params = new URLSearchParams({share_target: 'text'});
+            if (title) params.set('title', title);
+            if (text) params.set('text', text);
+            if (url) params.set('url', url);
 
-            if (title) urlArgument += `&title=${title}`;
-            if (text) urlArgument += `&text=${text}`;
-            if (url) urlArgument += `&url=${url}`;
-
-            resolve(pairDropUrl + urlArgument);
+            resolve(pairDropUrl + '?' + params.toString());
         }
     });
 }

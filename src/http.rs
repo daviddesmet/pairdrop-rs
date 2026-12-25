@@ -4,8 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -74,6 +76,28 @@ pub fn router(
         .layer(SetResponseHeaderLayer::overriding(
             CACHE_CONTROL,
             REVALIDATE,
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_str(&conf.content_security_policy).expect("CSP is a valid header"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static(
+                "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+            ),
         ));
 
     if conf.rate_limit.is_some() {
@@ -91,12 +115,16 @@ async fn config(State(conf): State<Arc<Config>>) -> Json<serde_json::Value> {
     Json(conf.client_config.clone())
 }
 
+/// Debug aid: what this server takes the caller's address and IP room to be.
 async fn client_ip(
     State(conf): State<Arc<Config>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> String {
-    ip::resolve(&headers, Some(addr.ip()), &conf)
+    match ip::resolve(&headers, addr.ip(), &conf) {
+        Ok(client) => format!("{} (room {})", client.addr, client.room.as_str()),
+        Err(err) => err.to_string(),
+    }
 }
 
 async fn redirect_to_root() -> Response {

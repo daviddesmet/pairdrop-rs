@@ -40,6 +40,7 @@
     <link rel="preload" href="fonts/OpenSans/static/OpenSans-Medium.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="stylesheet" type="text/css" href="styles/styles-main.css">
     <link rel="manifest" href="manifest.json">
+    <script src="scripts/trusted-types.js"></script>
 </head>
 
 <body translate="no">
@@ -826,6 +827,49 @@
         </symbol>
     </svg>
     <!-- Scripts -->
+    <!-- Markup that scripts clone; filled in through textContent only. -->
+    <template id="peer-template">
+        <label class="column center pointer">
+            <input type="file" multiple/>
+            <x-icon>
+                <div class="icon-wrapper" shadow="1">
+                    <svg class="icon"><use xlink:href="#"/></svg>
+                </div>
+                <div class="highlight-wrapper center">
+                    <div class="highlight highlight-room-ip" shadow="1"></div>
+                    <div class="highlight highlight-room-secret" shadow="1"></div>
+                    <div class="highlight highlight-room-public-id" shadow="1"></div>
+                </div>
+            </x-icon>
+            <div class="progress">
+              <div class="circle"></div>
+              <div class="circle right"></div>
+            </div>
+            <div class="device-descriptor">
+                <div class="name font-subheading"></div>
+                <div class="device-name font-body2"></div>
+                <div class="status font-body2"></div>
+            </div>
+        </label>
+    </template>
+    <template id="paired-device-template">
+        <div class="display-name">
+            <span class="fw"></span>
+        </div>
+        <div class="device-name">
+            <span class="fw"></span>
+        </div>
+        <div class="button-wrapper row fw center wrap">
+            <div class="center grow">
+                <span class="center wrap auto-accept-label"></span>
+                <label class="auto-accept switch pointer m-1">
+                    <input type="checkbox">
+                    <div class="slider round"></div>
+                </label>
+            </div>
+            <button class="btn grow" type="button"></button>
+        </div>
+    </template>
     <script src="scripts/localization.js" defer></script>
     <script src="scripts/persistent-storage.js" defer></script>
     <script src="scripts/ui-main.js" defer></script>

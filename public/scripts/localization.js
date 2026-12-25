@@ -167,7 +167,7 @@ class Localization {
                 throw new Error(`Translation misses data placeholder: ${j}`);
             }
             // Add data to translation
-            translation = translation.replace(`{{${j}}}`, data[j]);
+            translation = translation.replace(`{{${j}}}`, () => data[j]);
         }
         return translation;
     }
@@ -203,7 +203,7 @@ class Localization {
             }
         }
 
-        return Localization.escapeHTML(translation);
+        return translation;
     }
 
     static logTranslationMissingOrBroken(key, attr, data, useDefault) {
@@ -228,9 +228,4 @@ class Localization {
         console.warn(`Translate this string here: https://hosted.weblate.org/browse/pairdrop/pairdrop-spa/${locale}/?q=${keyComplete}`);
     }
 
-    static escapeHTML(unsafeText) {
-        let div = document.createElement('div');
-        div.innerText = unsafeText;
-        return div.innerHTML;
-    }
 }

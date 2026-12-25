@@ -372,9 +372,9 @@ class PeersUI {
         this.$shareModeFileThumb.setAttribute('hidden', true);
         this.$shareModeTextThumb.setAttribute('hidden', true);
 
-        this.$shareModeDescriptorItem.innerHTML = "";
+        this.$shareModeDescriptorItem.replaceChildren();
         this.$shareModeDescriptorItem.classList.remove('cursive');
-        this.$shareModeDescriptorOther.innerHTML = "";
+        this.$shareModeDescriptorOther.replaceChildren();
         this.$shareModeDescriptorOther.setAttribute('hidden', true);
         this.$shareModeEditBtn.removeEventListener('click', this._editShareTextCallback);
         this.$shareModeEditBtn.setAttribute('hidden', true);
@@ -434,29 +434,8 @@ class PeerUI {
             ? Localization.getTranslation("peer-ui.click-to-send-share-mode", null, {descriptor: this._shareMode.descriptor})
             : Localization.getTranslation("peer-ui.click-to-send");
 
-        this.$el.innerHTML = `
-            <label class="column center pointer" title="${title}">
-                <input type="file" multiple/>
-                <x-icon>
-                    <div class="icon-wrapper" shadow="1">
-                        <svg class="icon"><use xlink:href="#"/></svg>
-                    </div>
-                    <div class="highlight-wrapper center">
-                        <div class="highlight highlight-room-ip" shadow="1"></div>
-                        <div class="highlight highlight-room-secret" shadow="1"></div>
-                        <div class="highlight highlight-room-public-id" shadow="1"></div>
-                    </div>
-                </x-icon>
-                <div class="progress">
-                  <div class="circle"></div>
-                  <div class="circle right"></div>
-                </div>
-                <div class="device-descriptor">
-                    <div class="name font-subheading"></div>
-                    <div class="device-name font-body2"></div>
-                    <div class="status font-body2"></div>
-                </div>
-            </label>`;
+        this.$el.replaceChildren(document.getElementById('peer-template').content.cloneNode(true));
+        this.$el.querySelector('label').setAttribute('title', title);
 
         this.$el.querySelector('svg use').setAttribute('xlink:href', this._icon());
         this.$el.querySelector('.name').textContent = this._displayName();
@@ -636,7 +615,7 @@ class PeerUI {
         }
         else {
             this.$el.removeAttribute('status');
-            this.$el.querySelector('.status').innerHTML = '';
+            this.$el.querySelector('.status').replaceChildren();
             progress = 0;
             this.currentStatus = null;
         }
@@ -1108,7 +1087,7 @@ class ReceiveFileDialog extends ReceiveDialog {
         setTimeout(async () => {
             this.$shareBtn.setAttribute('hidden', true);
             this.$downloadBtn.setAttribute('disabled', true);
-            this.$previewBox.innerHTML = '';
+            this.$previewBox.replaceChildren();
             this._busy = false;
             await this._nextFiles();
         }, 300);
@@ -1202,7 +1181,7 @@ class ReceiveRequestDialog extends ReceiveDialog {
     hide() {
         // clear previewBox after dialog is closed
         setTimeout(() => {
-            this.$previewBox.innerHTML = '';
+            this.$previewBox.replaceChildren();
             this.$acceptRequestBtn.setAttribute('disabled', true);
         }, 300);
 
@@ -1285,6 +1264,12 @@ class InputKeyContainer {
         if (!e.target.value) {
             this._evaluateKeyChars();
         }
+    }
+
+    // Sets the characters without focusing them, so filling in the last one does not submit.
+    _fillChars(key) {
+        this.$inputKeyChars.forEach((char, i) => char.value = key.charAt(i));
+        this._evaluateKeyChars();
     }
 
     _getInputKey() {
@@ -1390,29 +1375,33 @@ class PairDeviceDialog extends Dialog {
         Events.fire('pair-device-initiate');
     }
 
+    // A pair key from a link or QR code. Pairing is permanent, so it is shown in the dialog for
+    // the user to confirm rather than joined straight away.
+    _prefillPairKey(pairKey) {
+        if (!/^\d{6}$/.test(pairKey)) return;
+        this._pairKeyToConfirm = pairKey;
+        this._pairDeviceInitiate();
+    }
+
     _onPairDeviceInitiated(msg) {
         this.pairKey = msg.pairKey;
         this.roomSecret = msg.roomSecret;
         this._setKeyAndQRCode();
         this.inputKeyContainer._enableChars();
         this.show();
+
+        if (this._pairKeyToConfirm) {
+            this.inputKeyContainer._fillChars(this._pairKeyToConfirm);
+            this._pairKeyToConfirm = null;
+            this.$pairSubmitBtn.focus();
+        }
     }
 
     _setKeyAndQRCode() {
         this.$key.innerText = `${this.pairKey.substring(0,3)} ${this.pairKey.substring(3,6)}`
 
         // Display the QR code for the url
-        const qr = new QRCode({
-            content: this._getPairUrl(),
-            width: 130,
-            height: 130,
-            padding: 1,
-            background: 'white',
-            color: 'rgb(18, 18, 18)',
-            ecl: "L",
-            join: true
-        });
-        this.$qrCode.innerHTML = qr.svg();
+        this.$qrCode.replaceChildren(qrCodeSvg(this._getPairUrl()));
     }
 
     _getPairUrl() {
@@ -1600,29 +1589,13 @@ class EditPairedDevicesDialog extends Dialog {
                 $pairedDevice.classList.add("paired-device");
                 $pairedDevice.setAttribute('placeholder', pairedDeviceRemovedString);
 
-                $pairedDevice.innerHTML = `
-                    <div class="display-name">
-                        <span class="fw">
-                            ${roomSecretsEntry.display_name}
-                        </span>
-                    </div>
-                    <div class="device-name">
-                        <span class="fw">
-                            ${roomSecretsEntry.device_name}
-                        </span>
-                    </div>
-                    <div class="button-wrapper row fw center wrap">
-                        <div class="center grow">
-                            <span class="center wrap">
-                                ${autoAcceptString}
-                            </span>
-                            <label class="auto-accept switch pointer m-1">
-                                <input type="checkbox" ${roomSecretsEntry.auto_accept ? "checked" : ""}>
-                                <div class="slider round"></div>
-                            </label>
-                        </div>
-                        <button class="btn grow" type="button">${unpairString}</button>
-                    </div>`
+                $pairedDevice.append(document.getElementById('paired-device-template').content.cloneNode(true));
+                // Names are whatever the paired peer announced: text, never markup.
+                $pairedDevice.querySelector('.display-name .fw').textContent = roomSecretsEntry.display_name ?? '';
+                $pairedDevice.querySelector('.device-name .fw').textContent = roomSecretsEntry.device_name ?? '';
+                $pairedDevice.querySelector('.auto-accept-label').textContent = autoAcceptString;
+                $pairedDevice.querySelector('input[type="checkbox"]').checked = !!roomSecretsEntry.auto_accept;
+                $pairedDevice.querySelector('button').textContent = unpairString;
 
                 $pairedDevice
                     .querySelector('input[type="checkbox"]')
@@ -1656,7 +1629,7 @@ class EditPairedDevicesDialog extends Dialog {
     hide() {
         super.hide();
         setTimeout(() => {
-            this.$pairedDevicesWrapper.innerHTML = ""
+            this.$pairedDevicesWrapper.replaceChildren();
         }, 300);
     }
 
@@ -1786,17 +1759,7 @@ class PublicRoomDialog extends Dialog {
         this.$key.innerText = this.roomId.toUpperCase();
 
         // Display the QR code for the url
-        const qr = new QRCode({
-            content: this._getShareRoomUrl(),
-            width: 130,
-            height: 130,
-            padding: 1,
-            background: 'white',
-            color: 'rgb(18, 18, 18)',
-            ecl: "L",
-            join: true
-        });
-        this.$qrCode.innerHTML = qr.svg();
+        this.$qrCode.replaceChildren(qrCodeSvg(this._getShareRoomUrl()));
 
         this.setFooterBadge();
     }
@@ -2072,6 +2035,9 @@ class ReceiveTextDialog extends Dialog {
     }
 
     _onText(text, peerId) {
+        // Texts need no consent, so cap what any peer can pile up.
+        if (this._receiveTextQueue.length >= 20) return;
+
         window.blop.play();
         this._receiveTextQueue.push({text: text, peerId: peerId});
         this._setDocumentTitleMessages();
@@ -2099,21 +2065,6 @@ class ReceiveTextDialog extends Dialog {
 
         // Beautify text if text is not too long
         if (this.$text.innerText.length <= 300000) {
-            // Hacky workaround to replace URLs with link nodes in all cases
-            // 1. Use text variable, find all valid URLs via regex and replace URLs with placeholder
-            // 2. Use html variable, find placeholders with regex and replace them with link nodes
-
-            let $textShadow = document.createElement('div');
-            $textShadow.innerText = text;
-
-            let linkNodes = {};
-            let searchHTML = $textShadow.innerHTML;
-            const p = "@";
-            const pRgx = new RegExp(`${p}\\d+`, 'g');
-            let occP = searchHTML.match(pRgx) || [];
-
-            let m = 0;
-
             const chrs = `a-zA-Z0-9áàäčçđéèêŋńñóòôöšŧüžæøåëìíîïðùúýþćěłřśţźǎǐǒǔǥǧǩǯəʒâûœÿãõāēīōūăąĉċďĕėęĝğġģĥħĩĭįıĵķĸĺļľņňŏőŕŗŝşťũŭůűųŵŷżאבגדהוזחטיךכלםמןנסעףפץצקרשתװױײ`; // allowed chars in domain names
             const rgxWhitespace = `(^|\\n|\\s)`;
             const rgxScheme = `(https?:\\/\\/)`
@@ -2128,41 +2079,53 @@ class ReceiveTextDialog extends Dialog {
             const rgxUrlAll = new RegExp(`${rgxWhitespace}${rgxUrl}`, 'g');
             const rgxMailAll = new RegExp(`${rgxWhitespace}${rgxMail}`, 'g');
 
-            const replaceMatchWithPlaceholder = function(match, whitespace, url, scheme) {
-                let link = url;
+            // Split the text into plain runs and links. Every run ends up in a text node, so
+            // nothing the sender wrote is ever parsed as markup.
+            const linkify = (segments, regex) => segments.flatMap(segment => {
+                if (segment.href) return [segment];
 
-                // prefix www.example.com with http scheme to prevent it from being a relative link
-                if (!scheme && link.startsWith('www')) {
-                    link = "http://" + link
+                const out = [];
+                let last = 0;
+                for (const match of segment.text.matchAll(regex)) {
+                    const [, whitespace, url, scheme] = match;
+                    let link = url;
+
+                    // prefix www.example.com with http scheme to prevent it from being a relative link
+                    if (!scheme && link.startsWith('www')) {
+                        link = "http://" + link;
+                    }
+
+                    if (!isUrlValid(link)) continue;
+
+                    const start = match.index + whitespace.length;
+                    out.push({text: segment.text.slice(last, start)});
+                    out.push({text: url, href: link});
+                    last = start + url.length;
                 }
+                out.push({text: segment.text.slice(last)});
+                return out;
+            });
 
-                if (!isUrlValid(link)) {
-                    // link is not valid -> do not replace
-                    return match;
+            const segments = linkify(linkify([{text: text}], rgxUrlAll), rgxMailAll);
+
+            const nodes = [];
+            for (const segment of segments) {
+                if (segment.href) {
+                    const $link = document.createElement('a');
+                    $link.href = segment.href;
+                    $link.target = '_blank';
+                    $link.rel = 'noreferrer';
+                    $link.textContent = segment.text;
+                    nodes.push($link);
+                    continue;
                 }
-
-                // link is valid -> replace with link node placeholder
-                // find linkNodePlaceholder that is not yet present in text node
-                m++;
-                while (occP.includes(`${p}${m}`)) {
-                    m++;
-                }
-                let linkNodePlaceholder = `${p}${m}`;
-
-                // add linkNodePlaceholder to text node and save a reference to linkNodes object
-                linkNodes[linkNodePlaceholder] = `<a href="${link}" target="_blank" rel="noreferrer">${url}</a>`;
-                return `${whitespace}${linkNodePlaceholder}`;
-            }
-
-            text = text.replace(rgxUrlAll, replaceMatchWithPlaceholder);
-            $textShadow.innerText = text.replace(rgxMailAll, replaceMatchWithPlaceholder);
-
-
-            this.$text.innerHTML = $textShadow.innerHTML.replace(pRgx,
-                (m) => {
-                    let urlNode = linkNodes[m];
-                    return urlNode ? urlNode : m;
+                // Keep line breaks, as innerText did.
+                segment.text.split('\n').forEach((line, i) => {
+                    if (i > 0) nodes.push(document.createElement('br'));
+                    if (line) nodes.push(document.createTextNode(line));
                 });
+            }
+            this.$text.replaceChildren(...nodes);
         }
 
         this._evaluateOverflowing(this.$text);
@@ -2194,7 +2157,7 @@ class ReceiveTextDialog extends Dialog {
         // If queue is empty -> clear text field | else -> open next message
         this._hideTimeout = setTimeout(() => {
             if (!this._receiveTextQueue.length) {
-                this.$text.innerHTML = "";
+                this.$text.replaceChildren();
             }
             else {
                 this._dequeueRequests();

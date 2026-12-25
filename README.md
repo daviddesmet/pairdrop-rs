@@ -105,6 +105,8 @@ which the bundled fonts and 32 translation files are the bulk. Dropping the Alpi
   anyone able to reach the port can forge it and join an arbitrary IP room
   ([#510](https://github.com/schlagmichdoch/PairDrop/issues/510)). Set
   `TRUST_CF_CONNECTING_IP=true` only when Cloudflare is genuinely the only way in.
+* **Behind a reverse proxy, set `TRUSTED_PROXY_HOPS`** (usually `1`) and have the proxy pass the
+  `Host` header on. Without them, connections through the proxy are refused.
 * **No npm dependencies.** Express, `ws`, `express-rate-limit`, `ua-parser-js` and
   `unique-names-generator` are reimplemented in `src/`. Display names are still two words from
   PairDrop's colour and animal lists, stable per peer id, but not byte-identical to upstream's.
@@ -119,6 +121,8 @@ which the bundled fonts and 32 translation files are the bulk. Dropping the Alpi
 
 Every variable and flag is listed in
 [docs/host-your-own.md](docs/host-your-own.md#environment-variables).
+On NixOS, the flake provides a package and a module; see
+[Deployment on NixOS](docs/host-your-own.md#deployment-on-nixos).
 
 Everything else is upstream's: the client, the wire protocol, every environment variable and all
 of the features below.
@@ -197,7 +201,6 @@ Client:
 * [zip.js](https://gildas-lormeau.github.io/zip.js/) library
 * [cyrb53](https://github.com/bryc/code/blob/master/jshash/experimental/cyrb53.js) super-fast hash function, in both the client and the server
 * [NoSleep](https://github.com/richtr/NoSleep.js) display sleep, add wake lock ([MIT](licenses/MIT-NoSleep))
-* [heic2any](https://github.com/alexcorvi/heic2any) HEIC/HEIF to PNG/GIF/JPEG ([MIT](licenses/MIT-heic2any))
 * [Weblate](https://weblate.org/) web-based localization tool
 
 Gone with the Node server: Express, `ws`, `express-rate-limit`, `ua-parser-js` and

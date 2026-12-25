@@ -11,6 +11,7 @@ services:
       - RATE_LIMIT=false # Set to true to limit clients to 1000 requests per 5 min.
       - RTC_CONFIG=false # Set to the path of a file that specifies the STUN/TURN servers.
       - DEBUG_MODE=false # Set to true to debug container and peer connections.
+      - TRUSTED_PROXY_HOPS=1 # Reverse proxies in front of this container that append X-Forwarded-For.
       - TRUST_CF_CONNECTING_IP=false # Set to true only when Cloudflare is the sole way in.
       - SKIP_RECEIVE_DIALOGS=false # Set to true to accept and download transfers without showing the confirmation or received dialogs.
       - TZ=Etc/UTC # Time Zone

@@ -25,6 +25,23 @@ These may include:
 
 Naturally, this is also recommended to increase security.
 
+Behind a reverse proxy, set `TRUSTED_PROXY_HOPS` to the number of proxies (usually `1`) and let the
+proxy append the client address, e.g. for nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Keep the server itself reachable only through the proxy (bind it to loopback): a client that can
+connect directly could write its own `X-Forwarded-For` and choose its IP room.
+
 <br>
 
 ## Deployment with Docker
@@ -151,6 +168,46 @@ Run the compose file with `docker compose up -d`.
 
 <br>
 
+## Deployment on NixOS
+
+The repository is a flake with a package and a NixOS module.
+
+```nix
+# flake.nix of your system
+inputs.pairdrop-rs = {
+  url = "github:daviddesmet/pairdrop-rs";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# ... and add inputs.pairdrop-rs.nixosModules.default to your system's modules.
+```
+
+```nix
+# configuration.nix
+services.pairdrop-rs = {
+  enable = true;
+  trustedProxyHops = 1;
+};
+
+services.nginx = {
+  enable = true;
+  recommendedProxySettings = true; # passes Host and X-Forwarded-For on
+  virtualHosts."drop.example.com" = {
+    enableACME = true;
+    forceSSL = true;
+    locations."/" = {
+      proxyPass = "http://127.0.0.1:3000";
+      proxyWebsockets = true;
+    };
+  };
+};
+```
+
+The service listens on loopback only by default and runs sandboxed without a persistent user. All
+options are in [`nix/module.nix`](../nix/module.nix). Update with `nix flake update pairdrop-rs`.
+
+<br>
+
 ## Deployment from source
 
 Clone this repository and enter the folder
@@ -241,6 +298,8 @@ Everything this server reads, in one place. Each one has a section below.
 | `RTC_CONFIG` | `false` | Path to a JSON file specifying STUN/TURN servers. |
 | `SIGNALING_SERVER` | `false` | Use another instance's signaling server, as a host without a protocol prefix. |
 | `IPV6_LOCALIZE` | `false` | `1`-`7`: how many IPv6 hextets group peers into a room. `4` groups a `/64`. |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of reverse proxies in front of the server, usually `1`. They must connect from a local or private address. With `0`, connections through a proxy are refused. **Added by this fork.** |
+| `ALLOWED_ORIGINS` | unset | Comma-separated origins (e.g. `https://drop.example.com`) whose pages may connect besides this server's own. Only needed if the proxy does not pass the `Host` header on, or if another instance uses this one as its `SIGNALING_SERVER`. **Added by this fork.** |
 | `TRUST_CF_CONNECTING_IP` | `false` | Honour the `cf-connecting-ip` header. **Added by this fork.** |
 | `SKIP_RECEIVE_DIALOGS` | `false` | Accept transfers and download them without the confirmation or file received dialogs. **Added by this fork.** |
 | `DONATION_BUTTON_*` | unset | `_ACTIVE`, `_LINK`, `_TITLE`. Hidden unless configured in this fork. |

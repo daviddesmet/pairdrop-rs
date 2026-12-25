@@ -598,3 +598,49 @@ function isUrlValid(url) {
         return false;
     }
 }
+
+// File names come from the sending peer. Keep them to one harmless path component: no
+// directories (zip entries, download names), no control or bidirectional-override characters
+// (which can disguise an extension), no leading dots.
+function sanitizeFileName(name) {
+    const clean = name
+        .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+        .replace(/[\/\\:*?"<>|]/g, '_')
+        .replace(/^[\s.]+/, '')
+        .trim()
+        .substring(0, 255);
+    return clean || 'file';
+}
+
+// Draws a QR code as SVG nodes, so it never passes through an HTML parser.
+function qrCodeSvg(content) {
+    const modules = new QRCode({content: content, ecl: "L", padding: 0}).qrcode.modules;
+    const size = modules.length;
+    const padding = 1;
+    const extent = size + 2 * padding;
+    const ns = "http://www.w3.org/2000/svg";
+
+    const $svg = document.createElementNS(ns, "svg");
+    $svg.setAttribute("width", "130");
+    $svg.setAttribute("height", "130");
+    $svg.setAttribute("viewBox", `0 0 ${extent} ${extent}`);
+    $svg.setAttribute("shape-rendering", "crispEdges");
+
+    const $background = document.createElementNS(ns, "rect");
+    $background.setAttribute("width", extent);
+    $background.setAttribute("height", extent);
+    $background.setAttribute("fill", "white");
+
+    let path = "";
+    for (let x = 0; x < size; x++) {
+        for (let y = 0; y < size; y++) {
+            if (modules[x][y]) path += `M${x + padding},${y + padding}h1v1h-1z`;
+        }
+    }
+    const $modules = document.createElementNS(ns, "path");
+    $modules.setAttribute("d", path);
+    $modules.setAttribute("fill", "rgb(18, 18, 18)");
+
+    $svg.append($background, $modules);
+    return $svg;
+}
