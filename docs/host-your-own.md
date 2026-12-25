@@ -168,6 +168,46 @@ Run the compose file with `docker compose up -d`.
 
 <br>
 
+## Deployment on NixOS
+
+The repository is a flake with a package and a NixOS module.
+
+```nix
+# flake.nix of your system
+inputs.pairdrop-rs = {
+  url = "github:daviddesmet/pairdrop-rs";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# ... and add inputs.pairdrop-rs.nixosModules.default to your system's modules.
+```
+
+```nix
+# configuration.nix
+services.pairdrop-rs = {
+  enable = true;
+  trustedProxyHops = 1;
+};
+
+services.nginx = {
+  enable = true;
+  recommendedProxySettings = true; # passes Host and X-Forwarded-For on
+  virtualHosts."drop.example.com" = {
+    enableACME = true;
+    forceSSL = true;
+    locations."/" = {
+      proxyPass = "http://127.0.0.1:3000";
+      proxyWebsockets = true;
+    };
+  };
+};
+```
+
+The service listens on loopback only by default and runs sandboxed without a persistent user. All
+options are in [`nix/module.nix`](../nix/module.nix). Update with `nix flake update pairdrop-rs`.
+
+<br>
+
 ## Deployment from source
 
 Clone this repository and enter the folder

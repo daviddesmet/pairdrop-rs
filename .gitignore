@@ -7,3 +7,5 @@ rtc_config.json
 ssl/
 
 /target
+result
+result-*

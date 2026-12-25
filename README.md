@@ -121,6 +121,8 @@ which the bundled fonts and 32 translation files are the bulk. Dropping the Alpi
 
 Every variable and flag is listed in
 [docs/host-your-own.md](docs/host-your-own.md#environment-variables).
+On NixOS, the flake provides a package and a module; see
+[Deployment on NixOS](docs/host-your-own.md#deployment-on-nixos).
 
 Everything else is upstream's: the client, the wire protocol, every environment variable and all
 of the features below.
