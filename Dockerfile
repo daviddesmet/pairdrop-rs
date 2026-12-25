@@ -7,10 +7,10 @@ WORKDIR /build
 
 # Dependencies first, so edits to src/ do not re-resolve the whole tree.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
 
 COPY src ./src
-RUN touch src/main.rs && cargo build --release
+RUN touch src/main.rs && cargo build --release --locked
 
 
 # Nothing but the binary and the client: no shell, no package manager, no userland to patch.

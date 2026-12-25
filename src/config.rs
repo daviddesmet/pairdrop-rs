@@ -16,6 +16,9 @@ pub struct Config {
     pub trusted_proxy_hops: usize,
     /// Believe `cf-connecting-ip`; only safe when Cloudflare is the sole way in.
     pub trust_cf_connecting_ip: bool,
+    /// Origins, besides this server's own, whose pages may open a signaling connection
+    /// (lowercase, no trailing slash). See `origin.rs`.
+    pub allowed_origins: Vec<String>,
     /// Accept incoming transfers without the confirmation dialog and download them without
     /// the file received dialog.
     pub skip_receive_dialogs: bool,
@@ -93,7 +96,11 @@ impl Config {
 
         let signaling_server = match env("SIGNALING_SERVER").filter(|v| v != "false") {
             Some(url) => {
-                if url.contains("://") {
+                // It ends up in the CSP header, so nothing that could start another directive.
+                let plain = url
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ".-_~:/".contains(c));
+                if url.contains("://") || !plain {
                     return Err(
                         "SIGNALING_SERVER must be a valid url without the protocol prefix.\n\
                          Examples of valid values: `pairdrop.net`, `pairdrop.example.com:3000`"
@@ -133,6 +140,15 @@ impl Config {
             None => 0,
         };
 
+        let allowed_origins = env("ALLOWED_ORIGINS")
+            .map(|v| {
+                v.split(',')
+                    .map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase())
+                    .filter(|o| !o.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let config = Config {
             port,
             localhost_only: has_arg("--localhost-only"),
@@ -142,6 +158,7 @@ impl Config {
             ipv6_localize,
             trusted_proxy_hops,
             trust_cf_connecting_ip: env("TRUST_CF_CONNECTING_IP").as_deref() == Some("true"),
+            allowed_origins,
             skip_receive_dialogs: env("SKIP_RECEIVE_DIALOGS").as_deref() == Some("true"),
             signaling_server,
             rtc_config,
@@ -193,6 +210,7 @@ impl Config {
             ipv6_localize: None,
             trusted_proxy_hops: 0,
             trust_cf_connecting_ip: false,
+            allowed_origins: Vec::new(),
             skip_receive_dialogs: false,
             signaling_server: SignalingServer::Disabled(false),
             rtc_config: serde_json::Value::Null,

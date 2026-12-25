@@ -24,7 +24,13 @@ const MESSAGE: &str = "Too many requests from this IP Address, please try again 
 #[derive(Clone)]
 pub struct RateLimiter {
     conf: Arc<Config>,
-    windows: Arc<Mutex<HashMap<IpAddr, Window>>>,
+    windows: Arc<Mutex<Windows>>,
+}
+
+#[derive(Default)]
+struct Windows {
+    by_ip: HashMap<IpAddr, Window>,
+    purged: Option<Instant>,
 }
 
 struct Window {
@@ -36,7 +42,7 @@ impl RateLimiter {
     pub fn new(conf: Arc<Config>) -> Self {
         RateLimiter {
             conf,
-            windows: Arc::new(Mutex::new(HashMap::new())),
+            windows: Arc::new(Mutex::new(Windows::default())),
         }
     }
 
@@ -45,12 +51,28 @@ impl RateLimiter {
         let now = Instant::now();
         let mut windows = self.windows.lock().unwrap_or_else(|p| p.into_inner());
 
-        windows.retain(|_, window| now.duration_since(window.started) < WINDOW);
+        // Expired windows go once a minute, not on every request.
+        if windows
+            .purged
+            .is_none_or(|at| now.duration_since(at) > Duration::from_secs(60))
+        {
+            windows
+                .by_ip
+                .retain(|_, window| now.duration_since(window.started) < WINDOW);
+            windows.purged = Some(now);
+        }
 
-        let window = windows.entry(client_ip).or_insert(Window {
+        let window = windows.by_ip.entry(client_ip).or_insert(Window {
             started: now,
             count: 0,
         });
+        // A window that ran out but was not purged yet starts over.
+        if now.duration_since(window.started) >= WINDOW {
+            *window = Window {
+                started: now,
+                count: 0,
+            };
+        }
 
         if window.count >= MAX_REQUESTS {
             return None;

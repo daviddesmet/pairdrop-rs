@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::ip::{self, ClientAddr};
-use crate::peer::{Outbox, Peer, PeerName};
+use crate::origin;
+use crate::peer::{Bucket, Outbox, Peer, PeerName, Progress, Sent};
 use crate::room::{PairKey, PublicRoomId, RoomKey, RoomSecret, RoomType};
 
 /// Upstream pings every second and drops a peer that has not ponged for five.
@@ -60,8 +61,31 @@ const KEY_ATTEMPT_WINDOW: Duration = Duration::from_secs(10);
 /// forever. Upstream keeps it until the offering device disconnects.
 const PAIR_KEY_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Beyond the per-address limit, failed guesses are also counted instance-wide: an attacker
+/// with many addresses (one IPv6 /48 is 65536 /64s) could otherwise sweep the million pair keys
+/// within a key's lifetime. Past this budget, guessing pauses for everyone for a moment.
+const GLOBAL_KEY_FAILURES: usize = 100;
+
 /// A device joins every room it is paired into on connect.
 const MAX_ROOM_SECRETS_PER_PEER: usize = 256;
+/// Each paired room a single message joins or deletes costs this much of a control token, so
+/// one message naming hundreds of rooms is not one message's worth of broadcasts.
+const CONTROL_COST_PER_ROOM: f64 = 1.0 / 16.0;
+
+/// Every join and leave is broadcast to the whole room.
+const MAX_ROOM_MEMBERS: usize = 128;
+
+/// Bytes a peer may relay: signaling is small and bursty (an offer and a few dozen candidates
+/// per peer it connects to); fallback transfers are a steady stream of 64 KB chunks.
+const RELAY_BURST: f64 = 1024.0 * 1024.0;
+const RELAY_PER_SECOND: f64 = 256.0 * 1024.0;
+const FALLBACK_RELAY_BURST: f64 = 16.0 * 1024.0 * 1024.0;
+const FALLBACK_RELAY_PER_SECOND: f64 = 8.0 * 1024.0 * 1024.0;
+
+/// Bytes queued for all peers together.
+const GLOBAL_OUTBOX_BUDGET: usize = 256 * 1024 * 1024;
+/// A peer with bytes waiting that has not taken any for this long has stopped reading.
+const STALL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Transfer traffic that normally rides the WebRTC data channel. Relayed only under WS_FALLBACK.
 const RELAYED_ON_FALLBACK: [&str; 11] = [
@@ -139,6 +163,8 @@ struct HubState {
     connections: HashMap<IpAddr, usize>,
     total_connections: usize,
     key_attempts: HashMap<IpAddr, Vec<Instant>>,
+    /// Failed guesses instance-wide; see [`GLOBAL_KEY_FAILURES`].
+    key_failures: Vec<Instant>,
 }
 
 struct PairOffer {
@@ -152,6 +178,8 @@ pub struct Hub {
     /// Salts the peer-id hashes. Regenerated per process, as upstream's `hasher` password is.
     secret: [u8; 64],
     state: Mutex<HubState>,
+    /// Bytes queued for all peers together; see [`GLOBAL_OUTBOX_BUDGET`].
+    queued: Arc<AtomicUsize>,
 }
 
 /// Holds one of a client's connection slots until dropped, upgraded or not.
@@ -181,6 +209,7 @@ impl Hub {
             conf,
             secret,
             state: Mutex::new(HubState::default()),
+            queued: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -200,9 +229,26 @@ impl Hub {
         }
     }
 
-    /// Enough for several maximal messages in flight, and for the room lists of a busy room.
+    /// Enough for two maximal messages in flight, and for the room lists of a full room.
     fn outbox_budget(&self) -> usize {
-        (4 * self.max_message_bytes()).max(1024 * 1024)
+        (2 * self.max_message_bytes()).max(1024 * 1024)
+    }
+
+    fn outbox(&self, tx: mpsc::UnboundedSender<String>) -> (Outbox, Sent, Progress) {
+        Outbox::new(
+            tx,
+            self.outbox_budget(),
+            self.queued.clone(),
+            GLOBAL_OUTBOX_BUDGET,
+        )
+    }
+
+    fn relay_bucket(&self) -> Bucket {
+        if self.conf.ws_fallback {
+            Bucket::new(FALLBACK_RELAY_BURST, FALLBACK_RELAY_PER_SECOND)
+        } else {
+            Bucket::new(RELAY_BURST, RELAY_PER_SECOND)
+        }
     }
 
     /// Lets a reconnecting client keep its peer id without letting anyone claim an arbitrary one.
@@ -255,7 +301,15 @@ impl Hub {
         let name = PeerName::new(&id, user_agent);
         state.peers.insert(
             id,
-            Peer::new(id, addr, rtc_supported, name.clone(), outbox, CONTROL_BURST),
+            Peer::new(
+                id,
+                addr,
+                rtc_supported,
+                name.clone(),
+                outbox,
+                Bucket::new(CONTROL_BURST, CONTROL_PER_SECOND),
+                self.relay_bucket(),
+            ),
         );
         (id, name)
     }
@@ -278,12 +332,12 @@ impl Hub {
             "pong" => return Flow::Pong,
             "disconnect" => return Flow::Disconnect,
             "signal" => {
-                self.relay(peer_id, value);
+                self.relay(peer_id, value, text.len());
                 return Flow::Continue;
             }
             kind if RELAYED_ON_FALLBACK.contains(&kind) => {
                 if self.conf.ws_fallback {
-                    self.relay(peer_id, value);
+                    self.relay(peer_id, value, text.len());
                 } else {
                     tracing::debug!(kind, "websocket fallback is not activated on this instance");
                 }
@@ -300,11 +354,20 @@ impl Hub {
             }
         };
 
+        let rooms_named = match &control {
+            Control::RoomSecrets { room_secrets }
+            | Control::RoomSecretsDeleted { room_secrets } => {
+                room_secrets.len().min(MAX_ROOM_SECRETS_PER_PEER)
+            }
+            _ => 0,
+        };
+        let cost = 1.0 + rooms_named as f64 * CONTROL_COST_PER_ROOM;
+
         let mut state = self.lock();
         let allowed = state
             .peers
             .get_mut(peer_id)
-            .is_some_and(|peer| peer.take_control_token(CONTROL_BURST, CONTROL_PER_SECOND));
+            .is_some_and(|peer| peer.control.take(cost));
         if !allowed {
             tracing::debug!(%peer_id, "control message rate exceeded, message dropped");
             return Flow::Continue;
@@ -316,7 +379,7 @@ impl Hub {
 
     /// `_signalAndRelay`: hand the message to `to`, stamped with the sender's identity, if and
     /// only if both are in the room the message names.
-    fn relay(&self, sender_id: &Uuid, mut message: Value) {
+    fn relay(&self, sender_id: &Uuid, mut message: Value, size: usize) {
         let Ok(target) = RelayTarget::deserialize(&message) else {
             tracing::debug!(%sender_id, "ignoring relay without a valid target");
             return;
@@ -325,32 +388,45 @@ impl Hub {
             return;
         }
 
-        let state = self.lock();
-        let Some(sender) = state.peers.get(sender_id) else {
-            return;
+        let sender_info = {
+            let mut state = self.lock();
+            let Some(sender) = state.peers.get(sender_id) else {
+                return;
+            };
+
+            let room_id = target.room_id.as_deref().unwrap_or_default();
+            let key = match target.room_type {
+                // The sender's own IP room; whatever `roomId` says is irrelevant.
+                RoomType::Ip => Some(RoomKey::Ip(sender.addr.room.clone())),
+                RoomType::Secret => RoomSecret::parse(room_id).map(RoomKey::Secret),
+                RoomType::Public => PublicRoomId::parse(room_id).map(RoomKey::Public),
+            };
+            let shared = key
+                .and_then(|key| state.rooms.get(&key))
+                .is_some_and(|members| members.contains(sender_id) && members.contains(&target.to));
+            if !shared {
+                tracing::debug!(%sender_id, "relay between peers that share no such room refused");
+                return;
+            }
+
+            let sender = state.peers.get_mut(sender_id).expect("looked up above");
+            if !sender.relay.take(size as f64) {
+                tracing::debug!(%sender_id, "relay rate exceeded, message dropped");
+                return;
+            }
+            json!({ "id": sender.id, "rtcSupported": sender.rtc_supported })
         };
 
-        let room_id = target.room_id.as_deref().unwrap_or_default();
-        let key = match target.room_type {
-            // The sender's own IP room; whatever `roomId` says is irrelevant.
-            RoomType::Ip => Some(RoomKey::Ip(sender.addr.room.clone())),
-            RoomType::Secret => RoomSecret::parse(room_id).map(RoomKey::Secret),
-            RoomType::Public => PublicRoomId::parse(room_id).map(RoomKey::Public),
-        };
-        let shared = key
-            .and_then(|key| state.rooms.get(&key))
-            .is_some_and(|members| members.contains(sender_id) && members.contains(&target.to));
-        if !shared {
-            tracing::debug!(%sender_id, "relay between peers that share no such room refused");
-            return;
-        }
-
-        let sender_info = json!({ "id": sender.id, "rtcSupported": sender.rtc_supported });
+        // Up to a few MiB under WS_FALLBACK: serialize without holding everyone up.
         if let Some(object) = message.as_object_mut() {
             object.remove("to");
             object.insert("sender".into(), sender_info);
         }
-        state.send(&target.to, &message);
+        let text = message.to_string();
+
+        if let Some(recipient) = self.lock().peers.get(&target.to) {
+            recipient.send_text(text);
+        }
     }
 
     /// Everything a peer is part of falls away together when the socket closes.
@@ -437,6 +513,11 @@ impl HubState {
                 .retain(|_, attempts| attempts.iter().any(fresh));
         }
 
+        self.key_failures.retain(fresh);
+        if self.key_failures.len() >= GLOBAL_KEY_FAILURES {
+            return false;
+        }
+
         let attempts = self.key_attempts.entry(source).or_default();
         attempts.retain(fresh);
         if attempts.len() >= KEY_ATTEMPTS {
@@ -446,14 +527,24 @@ impl HubState {
         true
     }
 
+    fn key_attempt_failed(&mut self) {
+        self.key_failures.push(Instant::now());
+    }
+
+    /// Joins every paired room in the list that the peer is not already in.
     fn on_room_secrets(&mut self, peer_id: &Uuid, raw: &[String]) {
-        for secret in raw.iter().filter_map(|s| RoomSecret::parse(s)) {
+        for secret in raw
+            .iter()
+            .take(MAX_ROOM_SECRETS_PER_PEER)
+            .filter_map(|s| RoomSecret::parse(s))
+        {
             let Some(peer) = self.peers.get(peer_id) else {
                 return;
             };
-            if peer.room_secrets.len() >= MAX_ROOM_SECRETS_PER_PEER
-                && !peer.room_secrets.contains(&secret)
-            {
+            if peer.room_secrets.contains(&secret) {
+                continue;
+            }
+            if peer.room_secrets.len() >= MAX_ROOM_SECRETS_PER_PEER {
                 tracing::debug!(%peer_id, "paired room limit reached");
                 return;
             }
@@ -491,6 +582,7 @@ impl HubState {
             Some((key, offer.room_secret.clone(), offer.creator, offer.created))
         });
         let Some((key, room_secret, creator, created)) = offer else {
+            self.key_attempt_failed();
             self.send(peer_id, &json!({ "type": "pair-device-join-key-invalid" }));
             return;
         };
@@ -498,6 +590,7 @@ impl HubState {
             self.remove_pair_key(&key);
         }
         if created.elapsed() > PAIR_KEY_TTL || creator == *peer_id {
+            self.key_attempt_failed();
             self.send(peer_id, &json!({ "type": "pair-device-join-key-invalid" }));
             return;
         }
@@ -567,9 +660,10 @@ impl HubState {
             "newRoomSecret": new_secret.as_str(),
         });
 
+        let notice = notice.to_string();
         for member_id in members {
             if let Some(peer) = self.peers.get_mut(&member_id) {
-                peer.send(&notice);
+                peer.send_text(notice.clone());
                 peer.remove_room_secret(&old_secret);
             }
         }
@@ -597,19 +691,20 @@ impl HubState {
         let room_id = PublicRoomId::parse(raw).filter(|id| {
             create_if_invalid || self.rooms.contains_key(&RoomKey::Public(id.clone()))
         });
-        let Some(room_id) = room_id else {
+        let joined = room_id.is_some_and(|room_id| self.join_public_room(peer_id, room_id));
+        if !joined {
+            self.key_attempt_failed();
             self.send(
                 peer_id,
                 &json!({ "type": "public-room-id-invalid", "publicRoomId": raw }),
             );
-            return;
-        };
-
-        self.join_public_room(peer_id, room_id);
+        }
     }
 
     fn join_secret_room(&mut self, peer_id: &Uuid, room_secret: &RoomSecret) {
-        self.join_room(peer_id, RoomKey::Secret(room_secret.clone()));
+        if !self.join_room(peer_id, RoomKey::Secret(room_secret.clone())) {
+            return;
+        }
         if let Some(peer) = self.peers.get_mut(peer_id) {
             peer.add_room_secret(room_secret);
         }
@@ -631,20 +726,32 @@ impl HubState {
             return;
         };
 
-        let notice = json!({ "type": "secret-room-deleted", "roomSecret": room_secret.as_str() });
+        let notice = json!({ "type": "secret-room-deleted", "roomSecret": room_secret.as_str() })
+            .to_string();
         for member_id in members {
             self.leave_secret_room(&member_id, room_secret, true);
-            self.send(&member_id, &notice);
+            if let Some(peer) = self.peers.get(&member_id) {
+                peer.send_text(notice.clone());
+            }
         }
     }
 
-    /// A peer is only ever in one public room.
-    fn join_public_room(&mut self, peer_id: &Uuid, room_id: PublicRoomId) {
-        self.leave_public_room(peer_id, false);
-        self.join_room(peer_id, RoomKey::Public(room_id.clone()));
+    /// A peer is only ever in one public room. Returns false if the room is full.
+    fn join_public_room(&mut self, peer_id: &Uuid, room_id: PublicRoomId) -> bool {
+        let key = RoomKey::Public(room_id.clone());
+        let already_in = self.rooms.get(&key).is_some_and(|m| m.contains(peer_id));
+        if !already_in && !self.has_room_for(&key) {
+            return false;
+        }
+
+        if !already_in {
+            self.leave_public_room(peer_id, false);
+        }
+        self.join_room(peer_id, key);
         if let Some(peer) = self.peers.get_mut(peer_id) {
             peer.public_room = Some(room_id);
         }
+        true
     }
 
     fn leave_public_room(&mut self, peer_id: &Uuid, disconnect: bool) {
@@ -688,15 +795,32 @@ impl HubState {
         }
     }
 
-    fn join_room(&mut self, peer_id: &Uuid, key: RoomKey) {
-        // Re-joining leaves first, so other peers never see `peer-left` after `peer-joined`.
+    fn has_room_for(&self, key: &RoomKey) -> bool {
+        self.rooms
+            .get(key)
+            .is_none_or(|members| members.len() < MAX_ROOM_MEMBERS)
+    }
+
+    /// Returns false if the room is full.
+    ///
+    /// Joining a room the peer is already in only sends it the current member list again.
+    /// Upstream left and re-joined instead, broadcasting a `peer-left` and a `peer-joined` to
+    /// every member each time, which made a repeated join an amplifier.
+    fn join_room(&mut self, peer_id: &Uuid, key: RoomKey) -> bool {
         if self.rooms.get(&key).is_some_and(|m| m.contains(peer_id)) {
-            self.leave_room(peer_id, &key, false);
+            self.send_peers(peer_id, &key);
+            return true;
+        }
+        if !self.has_room_for(&key) {
+            tracing::debug!(%peer_id, room_type = key.room_type().as_str(), "room full");
+            return false;
         }
 
+        self.announce(peer_id, &key);
         // The first peer in still gets `peers: []`.
-        self.notify_peers(peer_id, &key);
+        self.send_peers(peer_id, &key);
         self.rooms.entry(key).or_default().push(*peer_id);
+        true
     }
 
     fn leave_room(&mut self, peer_id: &Uuid, key: &RoomKey, disconnect: bool) {
@@ -719,15 +843,18 @@ impl HubState {
             "roomType": key.room_type().as_str(),
             "roomId": key.id(),
             "disconnect": disconnect,
-        });
+        })
+        .to_string();
 
         for other_id in &self.rooms[key] {
-            self.send(other_id, &message);
+            if let Some(other) = self.peers.get(other_id) {
+                other.send_text(message.clone());
+            }
         }
     }
 
-    /// Tells the room about the newcomer, then tells the newcomer about the room.
-    fn notify_peers(&self, peer_id: &Uuid, key: &RoomKey) {
+    /// Tells the room about the newcomer.
+    fn announce(&self, peer_id: &Uuid, key: &RoomKey) {
         let Some(peer) = self.peers.get(peer_id) else {
             return;
         };
@@ -737,25 +864,40 @@ impl HubState {
             "peer": peer.info(),
             "roomType": key.room_type().as_str(),
             "roomId": key.id(),
-        });
+        })
+        .to_string();
 
-        let mut others = Vec::new();
         for other_id in self.rooms.get(key).into_iter().flatten() {
             if other_id == peer_id {
                 continue;
             }
             if let Some(other) = self.peers.get(other_id) {
-                other.send(&joined);
-                others.push(other.info());
+                other.send_text(joined.clone());
             }
         }
+    }
 
-        peer.send(&json!({
-            "type": "peers",
-            "peers": others,
-            "roomType": key.room_type().as_str(),
-            "roomId": key.id(),
-        }));
+    /// Tells a peer who else is in the room.
+    fn send_peers(&self, peer_id: &Uuid, key: &RoomKey) {
+        let others: Vec<_> = self
+            .rooms
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|id| *id != peer_id)
+            .filter_map(|id| self.peers.get(id))
+            .map(Peer::info)
+            .collect();
+
+        self.send(
+            peer_id,
+            &json!({
+                "type": "peers",
+                "peers": others,
+                "roomType": key.room_type().as_str(),
+                "roomId": key.id(),
+            }),
+        );
     }
 }
 
@@ -783,6 +925,19 @@ pub async fn handler(
             return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
         }
     };
+
+    if !origin::allowed(&headers, &hub.conf) {
+        static REPORTED: AtomicBool = AtomicBool::new(false);
+        if !REPORTED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                origin = ?headers.get(axum::http::header::ORIGIN),
+                host = ?headers.get(axum::http::header::HOST),
+                "refusing a connection from another site's page; if this is your own site, have \
+                 the reverse proxy pass the Host header on, or list the origin in ALLOWED_ORIGINS"
+            );
+        }
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
 
     let Some(slot) = hub.admit(client.source()) else {
         tracing::debug!(source = %client.source(), "connection limit reached");
@@ -829,7 +984,7 @@ async fn connection(
 ) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let (outbox, sent) = Outbox::new(tx, hub.outbox_budget());
+    let (outbox, sent, progress) = hub.outbox(tx);
 
     let (id, name) = hub.register(
         requested_id,
@@ -883,6 +1038,11 @@ async fn connection(
             _ = ping.tick() => {
                 if last_pong.elapsed() > PING_TIMEOUT {
                     tracing::debug!(%id, "peer unresponsive, disconnecting");
+                    break;
+                }
+                // A pong proves the peer can write, not that it reads.
+                if progress.stalled(STALL_TIMEOUT) {
+                    tracing::debug!(%id, "peer stopped reading, disconnecting");
                     break;
                 }
                 hub.send_to(&id, &json!({ "type": "ping" }));
@@ -950,7 +1110,7 @@ mod tests {
     fn connect_as(hub: &Hub, socket_ip: &str, requested: Uuid) -> TestPeer {
         let addr = ip::resolve(&HeaderMap::new(), socket_ip.parse().unwrap(), &hub.conf).unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
-        let (outbox, _sent) = Outbox::new(tx, hub.outbox_budget());
+        let (outbox, _sent, _progress) = hub.outbox(tx);
         let (id, _) = hub.register(requested, addr, true, None, outbox);
         TestPeer { id, rx }
     }
@@ -1351,8 +1511,9 @@ mod tests {
 
     #[test]
     fn outboxes_drop_past_their_budget() {
+        let global = Arc::new(AtomicUsize::new(0));
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (outbox, sent) = Outbox::new(tx, 10);
+        let (outbox, sent, _) = Outbox::new(tx, 10, global.clone(), 15);
         assert!(outbox.send("12345".into()));
         assert!(outbox.send("12345".into()));
         assert!(!outbox.send("1".into()));
@@ -1360,6 +1521,166 @@ mod tests {
         let first = rx.try_recv().unwrap();
         sent.done(first.len());
         assert!(outbox.send("12345".into()));
+
+        // A second peer is bounded by what is left of the global budget.
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let (other, _, _) = Outbox::new(tx2, 10, global.clone(), 15);
+        assert!(other.send("12345".into()));
+        assert!(!other.send("1".into()));
+        assert_eq!(global.load(Ordering::Acquire), 15);
+    }
+
+    #[test]
+    fn repeated_joins_do_not_amplify() {
+        let hub = hub();
+        let mut a = connect(&hub, "198.51.100.7");
+        let mut b = connect(&hub, "198.51.100.7");
+        let s = secret('s');
+        send(
+            &hub,
+            &b,
+            json!({ "type": "room-secrets", "roomSecrets": [s] }),
+        );
+        send(&hub, &b, json!({ "type": "join-ip-room" }));
+        b.received();
+
+        // One message naming the same secret a thousand times joins once.
+        let copies = vec![s.clone(); 1000];
+        send(
+            &hub,
+            &a,
+            json!({ "type": "room-secrets", "roomSecrets": copies }),
+        );
+        assert_eq!(b.received_types(), ["peer-joined"]);
+
+        // Joining rooms a peer is already in only refreshes its own member list.
+        send(&hub, &a, json!({ "type": "join-ip-room" }));
+        a.received();
+        assert_eq!(b.received_types(), ["peer-joined"]);
+        for _ in 0..10 {
+            send(&hub, &a, json!({ "type": "join-ip-room" }));
+            send(
+                &hub,
+                &a,
+                json!({ "type": "room-secrets", "roomSecrets": [s] }),
+            );
+        }
+        assert!(b.received().is_empty());
+        assert!(a.received_types().iter().all(|t| t == "peers"));
+    }
+
+    #[test]
+    fn many_rooms_in_one_message_cost_more() {
+        let hub = hub();
+        let mut a = connect(&hub, "198.51.100.7");
+        let secrets: Vec<String> = (0..MAX_ROOM_SECRETS_PER_PEER)
+            .map(|i| format!("{i:0>64}"))
+            .collect();
+        send(
+            &hub,
+            &a,
+            json!({ "type": "room-secrets", "roomSecrets": secrets }),
+        );
+        // 1 + 256/16 = 17 tokens of 40 are spent; 23 more single messages fit, then nothing.
+        for _ in 0..30 {
+            send(&hub, &a, json!({ "type": "create-public-room" }));
+        }
+        let created = a
+            .received_types()
+            .iter()
+            .filter(|t| *t == "public-room-created")
+            .count();
+        assert_eq!(created, 23);
+    }
+
+    #[test]
+    fn rooms_are_capped() {
+        let hub = hub();
+        let mut first = connect(&hub, "198.51.100.7");
+        send(
+            &hub,
+            &first,
+            json!({ "type": "join-public-room", "publicRoomId": "abcde", "createIfInvalid": true }),
+        );
+        first.received();
+        for i in 1..MAX_ROOM_MEMBERS {
+            let peer = connect(&hub, &format!("10.0.{}.{}", i / 250, i % 250 + 1));
+            send(
+                &hub,
+                &peer,
+                json!({ "type": "join-public-room", "publicRoomId": "abcde" }),
+            );
+        }
+        let mut late = connect(&hub, "203.0.113.9");
+        send(
+            &hub,
+            &late,
+            json!({ "type": "join-public-room", "publicRoomId": "abcde" }),
+        );
+        assert_eq!(late.received_types(), ["public-room-id-invalid"]);
+        let key = RoomKey::Public(PublicRoomId::parse("abcde").unwrap());
+        assert_eq!(hub.lock().rooms[&key].len(), MAX_ROOM_MEMBERS);
+    }
+
+    #[test]
+    fn failed_guesses_are_also_limited_instance_wide() {
+        let hub = hub();
+        let guessers = GLOBAL_KEY_FAILURES / KEY_ATTEMPTS;
+        for i in 0..guessers {
+            let g = connect(&hub, &format!("2001:db8:{i:x}::1"));
+            for _ in 0..KEY_ATTEMPTS {
+                send(
+                    &hub,
+                    &g,
+                    json!({ "type": "pair-device-join", "pairKey": "000000" }),
+                );
+            }
+        }
+        let mut fresh = connect(&hub, "198.51.100.7");
+        send(
+            &hub,
+            &fresh,
+            json!({ "type": "pair-device-join", "pairKey": "000000" }),
+        );
+        assert_eq!(fresh.received_types(), ["join-key-rate-limit"]);
+    }
+
+    #[test]
+    fn relays_are_rate_limited_by_bytes() {
+        let hub = hub();
+        let mut a = connect(&hub, "198.51.100.7");
+        let b = connect(&hub, "198.51.100.7");
+        send(&hub, &a, json!({ "type": "join-ip-room" }));
+        send(&hub, &b, json!({ "type": "join-ip-room" }));
+        a.received();
+
+        let padding = "x".repeat(60 * 1024);
+        for _ in 0..40 {
+            send(
+                &hub,
+                &b,
+                json!({ "type": "signal", "to": a.id, "roomType": "ip", "sdp": padding }),
+            );
+        }
+        // About 1 MiB of burst: 17 or so of the 40 get through.
+        let delivered = a.received().len();
+        assert!((15..=18).contains(&delivered), "{delivered}");
+    }
+
+    #[test]
+    fn a_peer_that_stops_reading_is_noticed() {
+        let global = Arc::new(AtomicUsize::new(0));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (outbox, sent, progress) = Outbox::new(tx, 1024, global, 4096);
+        assert!(!progress.stalled(Duration::ZERO));
+
+        assert!(outbox.send("ping".into()));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(progress.stalled(Duration::from_millis(10)));
+        assert!(!progress.stalled(Duration::from_secs(10)));
+
+        sent.done(4);
+        assert!(!progress.stalled(Duration::ZERO));
     }
 
     #[test]

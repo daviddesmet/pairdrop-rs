@@ -167,7 +167,7 @@ class Localization {
                 throw new Error(`Translation misses data placeholder: ${j}`);
             }
             // Add data to translation
-            translation = translation.replace(`{{${j}}}`, data[j]);
+            translation = translation.replace(`{{${j}}}`, () => data[j]);
         }
         return translation;
     }

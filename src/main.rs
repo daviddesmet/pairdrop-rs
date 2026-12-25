@@ -3,6 +3,7 @@ mod healthcheck;
 mod http;
 mod ip;
 mod names;
+mod origin;
 mod peer;
 mod random;
 mod rate_limit;

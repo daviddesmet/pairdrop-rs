@@ -599,6 +599,19 @@ function isUrlValid(url) {
     }
 }
 
+// File names come from the sending peer. Keep them to one harmless path component: no
+// directories (zip entries, download names), no control or bidirectional-override characters
+// (which can disguise an extension), no leading dots.
+function sanitizeFileName(name) {
+    const clean = name
+        .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+        .replace(/[\/\\:*?"<>|]/g, '_')
+        .replace(/^[\s.]+/, '')
+        .trim()
+        .substring(0, 255);
+    return clean || 'file';
+}
+
 // Draws a QR code as SVG nodes, so it never passes through an HTML parser.
 function qrCodeSvg(content) {
     const modules = new QRCode({content: content, ecl: "L", padding: 0}).qrcode.modules;

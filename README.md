@@ -105,8 +105,8 @@ which the bundled fonts and 32 translation files are the bulk. Dropping the Alpi
   anyone able to reach the port can forge it and join an arbitrary IP room
   ([#510](https://github.com/schlagmichdoch/PairDrop/issues/510)). Set
   `TRUST_CF_CONNECTING_IP=true` only when Cloudflare is genuinely the only way in.
-* **Behind a reverse proxy, set `TRUSTED_PROXY_HOPS`** (usually `1`). Without it, connections
-  through the proxy are refused.
+* **Behind a reverse proxy, set `TRUSTED_PROXY_HOPS`** (usually `1`) and have the proxy pass the
+  `Host` header on. Without them, connections through the proxy are refused.
 * **No npm dependencies.** Express, `ws`, `express-rate-limit`, `ua-parser-js` and
   `unique-names-generator` are reimplemented in `src/`. Display names are still two words from
   PairDrop's colour and animal lists, stable per peer id, but not byte-identical to upstream's.

@@ -1266,6 +1266,12 @@ class InputKeyContainer {
         }
     }
 
+    // Sets the characters without focusing them, so filling in the last one does not submit.
+    _fillChars(key) {
+        this.$inputKeyChars.forEach((char, i) => char.value = key.charAt(i));
+        this._evaluateKeyChars();
+    }
+
     _getInputKey() {
         let key = "";
         this.$inputKeyChars.forEach(char => {
@@ -1369,12 +1375,26 @@ class PairDeviceDialog extends Dialog {
         Events.fire('pair-device-initiate');
     }
 
+    // A pair key from a link or QR code. Pairing is permanent, so it is shown in the dialog for
+    // the user to confirm rather than joined straight away.
+    _prefillPairKey(pairKey) {
+        if (!/^\d{6}$/.test(pairKey)) return;
+        this._pairKeyToConfirm = pairKey;
+        this._pairDeviceInitiate();
+    }
+
     _onPairDeviceInitiated(msg) {
         this.pairKey = msg.pairKey;
         this.roomSecret = msg.roomSecret;
         this._setKeyAndQRCode();
         this.inputKeyContainer._enableChars();
         this.show();
+
+        if (this._pairKeyToConfirm) {
+            this.inputKeyContainer._fillChars(this._pairKeyToConfirm);
+            this._pairKeyToConfirm = null;
+            this.$pairSubmitBtn.focus();
+        }
     }
 
     _setKeyAndQRCode() {
@@ -2015,6 +2035,9 @@ class ReceiveTextDialog extends Dialog {
     }
 
     _onText(text, peerId) {
+        // Texts need no consent, so cap what any peer can pile up.
+        if (this._receiveTextQueue.length >= 20) return;
+
         window.blop.play();
         this._receiveTextQueue.push({text: text, peerId: peerId});
         this._setDocumentTitleMessages();

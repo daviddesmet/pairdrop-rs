@@ -402,6 +402,9 @@ class Peer {
     _removeRoomType(roomType) {
         delete this._roomIds[roomType];
 
+        // Auto-accept belongs to the pairing; without it, ask again.
+        if (roomType === 'secret') this._evaluateAutoAccept();
+
         Events.fire('room-type-removed', {
             peerId: this._peerId,
             roomType: roomType
@@ -557,7 +560,37 @@ class Peer {
         }
     }
 
+    // A peer's transfer request is only a claim. Check that it is well formed and adds up, so the
+    // sizes and names the user consents to are the ones that will arrive.
+    static validateTransferRequest(request) {
+        const header = request.header;
+        if (!Array.isArray(header) || header.length === 0 || header.length > 10000) return null;
+
+        let totalSize = 0;
+        const files = [];
+        for (const file of header) {
+            if (!file || typeof file.name !== 'string' || typeof file.mime !== 'string') return null;
+            if (!Number.isSafeInteger(file.size) || file.size < 0) return null;
+            totalSize += file.size;
+            files.push({name: sanitizeFileName(file.name), mime: file.mime, size: file.size});
+        }
+        if (request.totalSize !== totalSize) return null;
+
+        return {
+            header: files,
+            totalSize: totalSize,
+            imagesOnly: request.imagesOnly === true,
+            thumbnailDataUrl: typeof request.thumbnailDataUrl === 'string' ? request.thumbnailDataUrl : ''
+        };
+    }
+
     _onFilesTransferRequest(request) {
+        request = Peer.validateTransferRequest(request);
+        if (!request) {
+            console.warn('Malformed transfer request, declined.');
+            this.sendJSON({type: 'files-transfer-response', accepted: false});
+            return;
+        }
         if (this._requestPending) {
             // Only accept one request at a time per peer
             this.sendJSON({type: 'files-transfer-response', accepted: false});
@@ -598,8 +631,17 @@ class Peer {
 
     _onFileHeader(header) {
         if (this._requestAccepted && this._requestAccepted.header.length) {
+            // Each file must be the next one the user accepted, exactly.
+            const expected = this._requestAccepted.header[0];
+            if (typeof header.name !== 'string'
+                || sanitizeFileName(header.name) !== expected.name
+                || header.size !== expected.size
+                || header.mime !== expected.mime) {
+                this._abortTransfer();
+            }
+
             this._lastProgress = 0;
-            this._digester = new FileDigester({size: header.size, name: header.name, mime: header.mime},
+            this._digester = new FileDigester({size: expected.size, name: expected.name, mime: expected.mime},
                 this._requestAccepted.totalSize,
                 this._totalBytesReceived,
                 fileBlob => this._onFileReceived(fileBlob)

@@ -195,7 +195,8 @@ class PairDrop {
         // evaluate url params
         if (urlParams.has('pair_key')) {
             const pairKey = urlParams.get('pair_key');
-            this.pairDeviceDialog._pairDeviceJoin(pairKey);
+            // A link can come from anyone: show the key, let the user decide.
+            this.pairDeviceDialog._prefillPairKey(pairKey);
         }
         else if (urlParams.has('room_id')) {
             const roomId = urlParams.get('room_id');

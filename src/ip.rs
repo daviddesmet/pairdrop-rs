@@ -98,6 +98,12 @@ fn client_addr(headers: &HeaderMap, socket: IpAddr, conf: &Config) -> Result<IpA
         return Ok(socket);
     }
 
+    // The proxies run beside this server. A connection from anywhere else did not come through
+    // them, and what it wrote in the header is its own invention.
+    if !is_local(socket) {
+        return Ok(socket);
+    }
+
     // Walk right to left through the hops we trust. Stop at anything unparsable: the hop before
     // it is the last address someone we trust vouched for.
     let mut client = socket;
@@ -231,6 +237,16 @@ mod tests {
         let mut h = headers(&[("x-forwarded-for", "10.0.0.1")]);
         h.append("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
         assert_eq!(room(&h, "127.0.0.1", &conf(1, false, None)), "198.51.100.7");
+    }
+
+    #[test]
+    fn forwarded_headers_only_count_from_local_sockets() {
+        let h = headers(&[("x-forwarded-for", "10.0.0.1")]);
+        assert_eq!(
+            room(&h, "203.0.113.9", &conf(1, false, None)),
+            "203.0.113.9"
+        );
+        assert_eq!(room(&h, "172.17.0.1", &conf(1, false, None)), "127.0.0.1");
     }
 
     #[test]

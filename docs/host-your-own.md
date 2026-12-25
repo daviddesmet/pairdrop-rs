@@ -34,6 +34,7 @@ location / {
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 ```
@@ -257,7 +258,8 @@ Everything this server reads, in one place. Each one has a section below.
 | `RTC_CONFIG` | `false` | Path to a JSON file specifying STUN/TURN servers. |
 | `SIGNALING_SERVER` | `false` | Use another instance's signaling server, as a host without a protocol prefix. |
 | `IPV6_LOCALIZE` | `false` | `1`-`7`: how many IPv6 hextets group peers into a room. `4` groups a `/64`. |
-| `TRUSTED_PROXY_HOPS` | `0` | Number of reverse proxies in front of the server, usually `1`. With `0`, connections through a proxy are refused. **Added by this fork.** |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of reverse proxies in front of the server, usually `1`. They must connect from a local or private address. With `0`, connections through a proxy are refused. **Added by this fork.** |
+| `ALLOWED_ORIGINS` | unset | Comma-separated origins (e.g. `https://drop.example.com`) whose pages may connect besides this server's own. Only needed if the proxy does not pass the `Host` header on, or if another instance uses this one as its `SIGNALING_SERVER`. **Added by this fork.** |
 | `TRUST_CF_CONNECTING_IP` | `false` | Honour the `cf-connecting-ip` header. **Added by this fork.** |
 | `SKIP_RECEIVE_DIALOGS` | `false` | Accept transfers and download them without the confirmation or file received dialogs. **Added by this fork.** |
 | `DONATION_BUTTON_*` | unset | `_ACTIVE`, `_LINK`, `_TITLE`. Hidden unless configured in this fork. |

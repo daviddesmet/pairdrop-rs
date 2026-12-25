@@ -74,7 +74,7 @@ specifyDomain()
 sendText()
 {
     params="base64text=hash"
-    hash=$(echo -n "${OPTARG}" | base64)
+    hash=$(echo -n "${OPTARG}" | base64 | tr -d '\n')
 
     if [[ $(echo -n "$hash" | wc -m) -gt 32600 ]];then
       params="base64text=paste"
@@ -99,8 +99,14 @@ escapePSPath()
   # escape '[' and ']' with grave accent (`) character
   pathPS=${path//[/\`[}
   pathPS=${pathPS//]/\`]}
-  # escape single quote (') with another single quote (')
+  # escape single quotes by doubling them. PowerShell also treats the typographic quotes
+  # U+2018-U+201B as single quotes, so a file name containing one could otherwise end the
+  # string and append commands.
   pathPS=${pathPS//\'/\'\'}
+  pathPS=${pathPS//‘/‘‘}
+  pathPS=${pathPS//’/’’}
+  pathPS=${pathPS//‚/‚‚}
+  pathPS=${pathPS//‛/‛‛}
   
   # Convert GitHub bash path "/i/path" to Windows path "I:/path"
   if [[ $pathPS == /* ]]; then
@@ -119,8 +125,10 @@ sendFiles()
 {
   params="base64zip=hash"
   workingDir="$(pwd)"
-  tmpDir="/tmp/pairdrop-cli-temp/"
-  tmpDirPS="\$env:TEMP/pairdrop-cli-temp/"
+  # A fresh private directory: a fixed path in /tmp could be created or symlinked by another user
+  tmpDir="$(mktemp -d)/" || exit 1
+  # Git Bash maps /tmp to %TEMP%
+  tmpDirPS="\$env:TEMP/$(basename "$tmpDir")/"
   
   index=0
   directoryBaseNamesUnix=()
@@ -130,10 +138,6 @@ sendFiles()
   fileCount=0
   pathsPS=""
 
-  #create tmp folder if it does not exist already
-  if [[ ! -d "$tmpDir" ]]; then
-    mkdir "$tmpDir"
-  fi
 
   for arg in "$@"; do
    echo "$arg"
@@ -299,9 +303,9 @@ sendFiles()
           exit 1
       fi
       # Workaround to prevent use of Pipe which has a max letter limit
-      echo -n "$hash" > /tmp/pairdrop-cli-temp/pairdrop_hash_temp
-      wl-copy < /tmp/pairdrop-cli-temp/pairdrop_hash_temp
-      rm /tmp/pairdrop-cli-temp/pairdrop_hash_temp
+      echo -n "$hash" > "${tmpDir}pairdrop_hash_temp"
+      wl-copy < "${tmpDir}pairdrop_hash_temp"
+      rm "${tmpDir}pairdrop_hash_temp"
     else
       # X11
       if ! command -v xclip &> /dev/null; then
@@ -313,6 +317,8 @@ sendFiles()
     fi
     hash=
   fi
+
+  rm -r "$tmpDir"
 
   openPairDrop
   exit
